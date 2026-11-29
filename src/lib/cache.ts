@@ -1,4 +1,5 @@
 import type { Baby, BabyEvent } from '../types'
+import { restoreEventPhotos, stashEventPhotos } from './photoCache'
 
 const SNAPSHOT_KEY = 'baby-day-cloud-snapshot-v1'
 
@@ -63,31 +64,35 @@ export function readSnapshot(): CloudSnapshot | null {
   try {
     const raw = localStorage.getItem(SNAPSHOT_KEY)
     if (!raw) return null
-    return JSON.parse(raw) as CloudSnapshot
+    const snap = JSON.parse(raw) as CloudSnapshot
+    // data URL 照片存独立缓存，读时补回
+    return { ...snap, events: restoreEventPhotos(snap.events) }
   } catch {
     return null
   }
 }
 
 export function saveSnapshot(snap: CloudSnapshot): void {
+  // data URL 照片大（每张几百 KB），一律转存独立缓存，快照只存占位
+  stashEventPhotos(snap.events)
   const trimmed: CloudSnapshot = {
     ...snap,
     events: [...snap.events]
       .sort((a, b) => b.startAt.localeCompare(a.startAt))
-      .slice(0, MAX_EVENTS),
+      .slice(0, MAX_EVENTS)
+      .map((e) =>
+        e.photoUrl && e.photoUrl.startsWith('data:') ? { ...e, photoUrl: null } : e,
+      ),
   }
   try {
     localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(trimmed))
   } catch {
-    // 空间不足：剥掉 data URL 照片再存（照片显示降级，数据不丢）
+    // 仍存不下（非照片原因）：丢掉最旧的事件再试
     try {
-      const slim: CloudSnapshot = {
-        ...trimmed,
-        events: trimmed.events.map((e) =>
-          e.photoUrl && e.photoUrl.startsWith('data:') ? { ...e, photoUrl: null } : e,
-        ),
-      }
-      localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(slim))
+      localStorage.setItem(
+        SNAPSHOT_KEY,
+        JSON.stringify({ ...trimmed, events: trimmed.events.slice(0, 200) }),
+      )
     } catch {
       // ignore
     }

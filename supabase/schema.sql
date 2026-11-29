@@ -212,3 +212,15 @@ create policy feedback_select on feedback
 create policy feedback_update on feedback
   for update using (is_developer())
   with check (is_developer());
+
+-- Storage：辅食照片桶（Dashboard → Storage → New bucket）
+--   name: event-photos  Public: ON
+insert into storage.buckets (id, name, public)
+values ('event-photos', 'event-photos', true)
+on conflict (id) do nothing;
+
+create policy event_photo_read on storage.objects
+  for select using (bucket_id = 'event-photos');
+
+create policy event_photo_insert on storage.objects
+  for insert with check (bucket_id = 'event-photos');

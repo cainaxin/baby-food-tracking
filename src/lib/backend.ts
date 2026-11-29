@@ -14,6 +14,7 @@ import {
   upsertSnapshotEvent,
   type CloudSnapshot,
 } from './cache'
+import { putEventPhoto, removeEventPhoto, restoreEventPhotos } from './photoCache'
 
 export { isCloudConfigured }
 
@@ -349,7 +350,7 @@ function localAppData(store: AppStore): AppData {
     mode: 'local',
     user: localUser(store),
     babies: store.babies,
-    events: store.events,
+    events: restoreEventPhotos(store.events),
     currentBabyId: store.currentBabyId,
     displayName: store.profile.displayName,
     avatarUrl: store.profile.avatarUrl ?? null,
@@ -409,6 +410,11 @@ async function fullSync(user: SessionUser): Promise<AppData> {
     tombstones,
   }
   saveSnapshot(snap)
+  try {
+    localStorage.setItem('baby-day-photo-restore-v1', '1')
+  } catch {
+    // ignore
+  }
   return snapshotToAppData(snap, user, localProfile)
 }
 
@@ -572,10 +578,20 @@ export async function loadData(opts?: { incremental?: boolean }): Promise<AppDat
     }
   }
 
+  // 旧版本剥掉过照片的缓存不会被增量拉回来：强制一次全量同步补回照片，用后自动生效
+  const PHOTO_MIGRATE_KEY = 'baby-day-photo-restore-v1'
+  const needPhotoRestore = (() => {
+    try {
+      return !localStorage.getItem(PHOTO_MIGRATE_KEY)
+    } catch {
+      return false
+    }
+  })()
+
   // 增量模式 + 有快照 + 同账号同家庭 + 没过期 → 只拉变化的行
   const sameAccount =
     snap && snap.user.id === user.id && snap.user.familyId === user.familyId
-  const stale = !snap || Date.now() - snap.lastFullAt > FULL_RESYNC_MS
+  const stale = !snap || needPhotoRestore || Date.now() - snap.lastFullAt > FULL_RESYNC_MS
 
   // 网络失败时回退缓存，不让空数据覆盖快照
   try {
@@ -868,6 +884,7 @@ export async function saveEvent(
             : e,
         ),
       }))
+      putEventPhoto(payload.id, payload.photoUrl)
       return {}
     }
     const ev: BabyEvent = {
@@ -884,12 +901,27 @@ export async function saveEvent(
     }
     await localPatch((s) => ({ ...s, events: [ev, ...s.events] }))
     persistEventToCache(ev)
+    putEventPhoto(ev.id, ev.photoUrl)
     return { event: ev }
   }
 
   const user = await getSessionUser()
   if (!user?.familyId) return { error: '未加入家庭' }
   const client = supabase
+
+  // 照片先传 Storage 拿公开 URL，再把 URL 存库——data URL 塞 text 列会超请求体积上限
+  let photoUrl = payload.photoUrl ?? null
+  let photoUploadWarn: string | undefined
+  if (photoUrl && photoUrl.startsWith('data:')) {
+    const uploaded = await uploadEventPhoto(photoUrl, user.id)
+    if (uploaded.error || !uploaded.url) {
+      // 照片传不上不能连累记录本身：先存记录，照片留在本地缓存
+      photoUrl = null
+      photoUploadWarn = '记录已保存，但照片上传失败，本机还能看'
+    } else {
+      photoUrl = uploaded.url
+    }
+  }
 
   const body: Record<string, unknown> = {
     family_id: user.familyId,
@@ -903,7 +935,9 @@ export async function saveEvent(
     updated_at: nowIso(),
   }
   // 只有真有照片才带 photo_url：数据库未加列时，普通记录不受影响
-  if (payload.photoUrl) body.photo_url = payload.photoUrl
+  // 编辑时移除照片需显式清空，否则旧值留在库里
+  if (photoUrl) body.photo_url = photoUrl
+  else if (payload.id) body.photo_url = null
 
   const run = () => {
     if (payload.id) {
@@ -921,12 +955,15 @@ export async function saveEvent(
   const { data, error } = await run()
   if (error) {
     // photo_url 列尚未迁移时降级：先保住记录，再提示迁移
-    if (payload.photoUrl && 'photo_url' in body) {
+    if (photoUrl && 'photo_url' in body) {
       delete body.photo_url
       const retry = await run()
       if (retry.data) {
+        const fallbackSaved = mapEvent(retry.data)
+        // 照片存本地缓存，本机还能看
+        putEventPhoto(fallbackSaved.id, payload.photoUrl)
         return {
-          event: mapEvent(retry.data),
+          event: { ...fallbackSaved, photoUrl: payload.photoUrl ?? null },
           warning: '记录已保存，但照片没存上：数据库需补 photo_url 字段',
         }
       }
@@ -935,12 +972,17 @@ export async function saveEvent(
   }
   const saved = mapEvent(data)
   persistEventToCache(saved)
-  return { event: saved }
+  putEventPhoto(saved.id, payload.photoUrl ?? saved.photoUrl)
+  // 上传失败时照片还在本地，返回给界面显示
+  const result: BabyEvent =
+    photoUploadWarn && payload.photoUrl ? { ...saved, photoUrl: payload.photoUrl } : saved
+  return { event: result, warning: photoUploadWarn }
 }
 
 export async function deleteEvent(id: string): Promise<{ error?: string }> {
   if (!supabase) {
     await localPatch((s) => ({ ...s, events: s.events.filter((e) => e.id !== id) }))
+    removeEventPhoto(id)
     return {}
   }
   const user = await getSessionUser()
@@ -952,7 +994,31 @@ export async function deleteEvent(id: string): Promise<{ error?: string }> {
     .eq('family_id', user.familyId)
   if (error) return { error: error.message }
   removeEventFromCache(id)
+  removeEventPhoto(id)
   return {}
+}
+
+/** 辅食照片传 Supabase Storage，返回公开 URL */
+export async function uploadEventPhoto(
+  dataUrl: string,
+  userId: string,
+): Promise<{ url?: string | null; error?: string }> {
+  if (!supabase) return { url: dataUrl }
+  try {
+    const res = await fetch(dataUrl)
+    const blob = await res.blob()
+    const ext = blob.type.includes('png') ? 'png' : 'jpg'
+    const path = `${userId}/${Date.now()}.${ext}`
+    const { error } = await supabase.storage.from('event-photos').upload(path, blob, {
+      contentType: blob.type || 'image/jpeg',
+      upsert: true,
+    })
+    if (error) return { error: error.message }
+    const { data } = supabase.storage.from('event-photos').getPublicUrl(path)
+    return { url: data.publicUrl }
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : '上传失败' }
+  }
 }
 
 export async function uploadAvatar(
