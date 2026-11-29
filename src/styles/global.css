@@ -1090,6 +1090,23 @@ textarea:focus {
   color: var(--red);
 }
 
+.photo-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.photo-actions > * {
+  flex: 1;
+  min-width: 0;
+}
+
+.photo-action {
+  min-height: 48px;
+  font-size: 15px;
+  text-align: center;
+  white-space: nowrap;
+}
+
 .photo-pick {
   display: flex;
   flex-direction: column;

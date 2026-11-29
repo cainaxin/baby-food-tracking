@@ -833,6 +833,19 @@ function EventSheet({
     setSolidSelected((prev) => prev.filter((t) => t !== value))
   }
 
+  const handlePhotoFile = async (file: File | undefined) => {
+    if (!file) return
+    setPhotoLoading(true)
+    setPhotoError('')
+    try {
+      setPhotoUrl(await compressImage(file))
+    } catch {
+      setPhotoError('照片处理失败，可再试一次')
+    } finally {
+      setPhotoLoading(false)
+    }
+  }
+
   return (
     <div className="sheet-backdrop" onClick={onCancel}>
       <div className="sheet" onClick={(e) => e.stopPropagation()}>
@@ -1024,7 +1037,7 @@ function EventSheet({
             </div>
 
             <div className="field" style={{ marginTop: 10 }}>
-              <label>拍照记录（可选）</label>
+              <label>照片记录（可选）</label>
               {photoUrl ? (
                 <div>
                   <img
@@ -1032,68 +1045,81 @@ function EventSheet({
                     alt="辅食照片"
                     className="solid-photo"
                   />
-                  <div className="row-between" style={{ marginTop: 8 }}>
+                  <div className="photo-actions">
                     <button
                       type="button"
-                      className="btn-ghost"
+                      className="btn btn-secondary photo-action"
                       onClick={() => setPhotoUrl(null)}
                     >
                       移除照片
                     </button>
-                    <label className="btn-ghost" style={{ cursor: 'pointer' }}>
+                    <label className="btn btn-secondary photo-action" style={{ cursor: 'pointer' }}>
                       重新拍
                       <input
                         type="file"
                         accept="image/*"
                         capture="environment"
                         style={{ display: 'none' }}
-                        onChange={async (e) => {
+                        onChange={(e) => {
                           const file = e.target.files?.[0]
                           e.target.value = ''
-                          if (!file) return
-                          setPhotoLoading(true)
-                          setPhotoError('')
-                          try {
-                            setPhotoUrl(await compressImage(file))
-                          } catch {
-                            setPhotoError('照片处理失败，可再试一次')
-                          } finally {
-                            setPhotoLoading(false)
-                          }
+                          void handlePhotoFile(file)
+                        }}
+                      />
+                    </label>
+                    <label className="btn btn-secondary photo-action" style={{ cursor: 'pointer' }}>
+                      从相册选
+                      <input
+                        type="file"
+                        accept="image/*"
+                        style={{ display: 'none' }}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0]
+                          e.target.value = ''
+                          void handlePhotoFile(file)
                         }}
                       />
                     </label>
                   </div>
                 </div>
               ) : (
-                <label className="photo-pick" style={{ cursor: 'pointer' }}>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    style={{ display: 'none' }}
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0]
-                      e.target.value = ''
-                      if (!file) return
-                      setPhotoLoading(true)
-                      setPhotoError('')
-                      try {
-                        setPhotoUrl(await compressImage(file))
-                      } catch {
-                        setPhotoError('照片处理失败，可再试一次')
-                      } finally {
-                        setPhotoLoading(false)
-                      }
-                    }}
-                  />
-                  <div className="photo-pick-icon" aria-hidden>
-                    {photoLoading ? '⏳' : '📷'}
-                  </div>
-                  <div className="muted small">
-                    {photoLoading ? '正在处理照片…' : '点这里拍辅食照片'}
-                  </div>
-                </label>
+                <div className="photo-actions">
+                  <label className="photo-pick" style={{ cursor: 'pointer' }}>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0]
+                        e.target.value = ''
+                        void handlePhotoFile(file)
+                      }}
+                    />
+                    <div className="photo-pick-icon" aria-hidden>
+                      {photoLoading ? '⏳' : '📷'}
+                    </div>
+                    <div className="muted small">
+                      {photoLoading ? '处理中…' : '拍照'}
+                    </div>
+                  </label>
+                  <label className="photo-pick" style={{ cursor: 'pointer' }}>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0]
+                        e.target.value = ''
+                        void handlePhotoFile(file)
+                      }}
+                    />
+                    <div className="photo-pick-icon" aria-hidden>
+                      🖼
+                    </div>
+                    <div className="muted small">从相册选</div>
+                  </label>
+                </div>
               )}
               {photoError && (
                 <div className="muted small" style={{ color: 'var(--red)', marginTop: 6 }}>
